@@ -84,12 +84,13 @@
                     <p class="text-gray-400 italic">載入雲端知識庫中...</p>
                 </div>
 
-                <!-- 上傳區 -->
+                <!-- 上傳區 (UPDATED) -->
                 <label for="file-upload" class="cursor-pointer bg-indigo-500 text-white font-medium py-2 px-4 rounded-lg hover:bg-indigo-600 transition duration-150 text-center flex items-center justify-center space-x-2">
                     <i data-lucide="upload" class="w-5 h-5"></i>
-                    <span>上傳或更新內容</span>
+                    <span>上傳純文字文件 (支援多檔)</span>
                 </label>
-                <input type="file" id="file-upload" accept=".txt,.md" class="hidden" />
+                <!-- 移除 image/*,.pdf,.csv -->
+                <input type="file" id="file-upload" accept=".txt,.md" multiple class="hidden" />
 
                 <!-- RAG 狀態提示 -->
                 <div id="rag-status" class="text-sm text-center text-green-600 hidden">
@@ -139,8 +140,8 @@
 
     <!-- Firebase SDK 引入 -->
     <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { initializeApp, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, setDoc, onSnapshot, collection, query } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         // ====================================================================
@@ -343,7 +344,7 @@
         /** 顯示狀態訊息 */
         const displayStatusMessage = (text, color = 'green') => {
             ragStatus.textContent = text;
-            ragStatus.className = `text-sm text-center font-medium p-2 rounded ${color === 'green' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`;
+            ragStatus.className = `text-sm text-center font-medium p-2 rounded ${color === 'green' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'} ${color === 'indigo' ? 'bg-indigo-100 text-indigo-700' : ''}`;
             ragStatus.classList.remove('hidden');
             setTimeout(() => ragStatus.classList.add('hidden'), 5000);
         };
@@ -410,27 +411,69 @@
         }
 
         // ====================================================================
-        // 5. 檔案處理與 API 呼叫
+        // 5. 檔案處理與 API 呼叫 (UPDATED: 支援多檔與拍照)
         // ====================================================================
 
-        /** 檔案上傳處理器 */
-        fileUpload.addEventListener('change', (event) => {
-            const file = event.target.files[0];
-            if (!file) return;
+        /** 檔案上傳處理器 (支援多檔、拍照、文字檔) */
+        fileUpload.addEventListener('change', async (event) => {
+            const files = event.target.files;
+            if (files.length === 0) return;
 
-            const reader = new FileReader();
-            reader.onload = (e) => {
-                const content = e.target.result;
-                if (content.length > 500000) { // 約 500KB 限制
-                    displayStatusMessage("錯誤：上傳文件過大，請限制在 500KB 以內。", 'red');
+            displayStatusMessage("正在處理文件並上傳到雲端知識庫...", 'indigo');
+            let combinedContent = "";
+            let processedCount = 0;
+            let imageErrorOccurred = false;
+
+            for (const file of files) {
+                try {
+                    // 檢查檔案類型，只有文字檔 (.txt, .md) 才能進入 RAG
+                    if (!file.name.match(/\.(txt|md)$/i)) {
+                         // 這裡應該只處理文字檔，其他檔案跳過
+                         console.warn(`檔案 ${file.name} (類型: ${file.type}) 非純文字，跳過處理。`);
+                         imageErrorOccurred = true; // 標記為非文字錯誤
+                         continue;
+                    }
+
+                    const fileContent = await new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = (e) => resolve(e.target.result);
+                        reader.onerror = (e) => reject(new Error(`無法讀取檔案 ${file.name}。`));
+                        
+                        reader.readAsText(file);
+                    });
+                    
+                    // 插入分隔符和檔案名
+                    combinedContent += `\n\n--- [文件開始: ${file.name}] ---\n\n`;
+                    combinedContent += fileContent;
+                    processedCount++;
+
+                } catch (e) {
+                    console.error(`處理檔案 ${file.name} 失敗:`, e);
+                    displayStatusMessage(`錯誤：處理檔案 ${file.name} 失敗。`, 'red');
+                }
+            }
+
+            if (combinedContent.length > 0) {
+                if (combinedContent.length > 500000) { // 500KB 限制
+                    displayStatusMessage("錯誤：合併後的內容過大 (>500KB)，請縮減知識庫。", 'red');
                     return;
                 }
                 
                 // 儲存到雲端並更新本地狀態
-                saveRAGContent(content);
-                displayStatusMessage("文件正在上傳到雲端知識庫...");
-            };
-            reader.readAsText(file);
+                await saveRAGContent(combinedContent);
+                if (imageErrorOccurred) {
+                    displayStatusMessage(`警告：成功上傳 ${processedCount} 個文字文件，但其他非文字文件已被忽略。`, 'red');
+                } else {
+                    displayStatusMessage(`成功上傳並合併 ${processedCount} 個文件到雲端知識庫！`, 'green');
+                }
+                
+            } else {
+                if (imageErrorOccurred) {
+                    displayStatusMessage("請上傳純文字文件 (.txt, .md)。圖片或非文字檔案無法作為 RAG 知識庫內容。", 'red');
+                } else {
+                    displayStatusMessage("未選擇有效檔案或所有檔案處理失敗。", 'red');
+                }
+            }
         });
 
         /** 處理使用者發送訊息 */
